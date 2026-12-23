@@ -2,26 +2,60 @@
 
 GPU-accelerated git commit hash miner. Finds nonces that produce SHA-1 commit hashes with maximum leading hex zeros, a specific hex prefix, or the lowest possible hash value.
 
+## Quickstart with agents
+
+```sh
+claude "Set up https://github.com/hletrd/gitminer-cuda by following its docs/agent-quickstart.md"
+```
+
+Codex and other coding agents take the same text.
+
+## Slowstart for humans
+
+You need git, Python 3 and a C++ compiler (`xcode-select --install` on macOS, `sudo apt install build-essential git python3` on Ubuntu).
+
+```sh
+git clone https://github.com/hletrd/gitminer-cuda.git
+cd gitminer-cuda
+rm gitminer         # a CUDA build for Linux that mine_commit.sh would pick first
+make gitminer_cpu
+```
+
+Try it in a new repository. `mine_commit.sh` rewrites the latest commit, so its hash changes:
+
+```sh
+git init demo && cd demo
+git commit --allow-empty -m "my commit"
+../mine_commit.sh 5     # 5 leading hex zeros
+git log -1 --format=%H
+```
+
+If git asks who you are, set `user.name` and `user.email` first. The last command prints a hash that starts with `00000`. On a CPU this takes about a second. In your own repository, mine a commit before you push it. The default is 7 zeros, which takes 256 times as many hashes as 5.
+
+For a GPU, build one of the [other backends](#backends) in the same folder; `mine_commit.sh` then uses it instead of the CPU. With CUDA, OpenCL and Vulkan, give the device number as the second argument, usually 0: `mine_commit.sh 7 0`. To mine every commit automatically, see the [post-commit hook](#setup-as-post-commit-hook).
+
 ## Backends
 
 | Backend | Platform | Build Target |
 |---|---|---|
 | **CUDA** | NVIDIA GPUs | `make gitminer` |
 | **Metal** | Apple Silicon (macOS) | `make gitminer_metal` |
-| **OpenCL** | Cross-platform GPU | `make gitminer_opencl` |
+| **OpenCL** | macOS GPU | `make gitminer_opencl` |
 | **Vulkan** | Cross-platform GPU | `make gitminer_vulkan` |
 | **CPU** | Any platform | `make gitminer_cpu` |
+
+Known fault: the Metal miner never finishes on some commits, because it keeps trying the same nonces when the nonce crosses a 64-byte block. If it runs for more than a few seconds at 7 zeros, stop it with Ctrl+C, delete `gitminer_metal` and use the CPU miner.
 
 ## Build
 
 ```sh
-# CUDA (requires CUDA toolkit and nvcc)
+# CUDA (requires the CUDA toolkit; for GPUs older than the RTX 40 series, change -arch=sm_89 in the Makefile)
 make gitminer
 
 # Metal (macOS only)
 make gitminer_metal
 
-# OpenCL (macOS: built-in, Linux: requires OpenCL SDK)
+# OpenCL (macOS only: the Makefile links the macOS framework)
 make gitminer_opencl
 
 # Vulkan (requires Vulkan SDK and glslc)
@@ -29,26 +63,6 @@ make gitminer_vulkan
 
 # CPU
 make gitminer_cpu
-```
-
-## Quick Start
-
-The easiest way to use gitminer is through `mine_commit.sh`, which handles all the details of preparing the commit object, running the miner, and applying the result:
-
-```sh
-# Build a miner backend
-make gitminer_metal
-
-# Make a commit, then mine it for 7 leading hex zeros
-git commit -m "my commit"
-./mine_commit.sh 7
-```
-
-For automatic mining after every commit, install as a git hook:
-
-```sh
-cp mine_commit.sh .git/hooks/post-commit
-chmod +x .git/hooks/post-commit
 ```
 
 ## mine_commit.sh
@@ -87,10 +101,12 @@ CUDA > Vulkan > Metal > OpenCL > CPU
 
 ### How the Hook Works
 
-- **Unsigned commits**: appends `nonce:<random>` to the commit message, then mines for the target
-- **GPG-signed commits**: injects a `Comment: nonce=<random>` line into the PGP armor block. This field is ignored by GPG signature verification but is part of the git object hash, so the signature remains valid after mining
+- For an unsigned commit, the hook appends `nonce:<random>` to the commit message and mines for the target.
+- For a GPG-signed commit, it adds a `Comment: nonce=<random>` line to the PGP armor block. GPG ignores this line when it verifies the signature, but it is part of the git object hash, so the signature stays valid.
 
 ### Setup as Post-Commit Hook
+
+Use the hook only if you sign your commits (`git config commit.gpgsign true`). With unsigned commits it amends the commit, which starts the hook again, and it never stops.
 
 ```sh
 # 1. Build the miner (pick your backend)
@@ -101,6 +117,7 @@ make gitminer_cpu     # any platform
 # 2. Install as post-commit hook in your repo
 cp mine_commit.sh /path/to/your/repo/.git/hooks/post-commit
 chmod +x /path/to/your/repo/.git/hooks/post-commit
+cp gitminer_cpu /path/to/your/repo/.git/hooks/   # the miner you built
 ```
 
 ### Global Setup (All Repos)
