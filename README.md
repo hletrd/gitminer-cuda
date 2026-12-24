@@ -73,17 +73,17 @@ make gitminer_cpu
 
 ```sh
 # Leading zeros mode (default): mine for N leading hex zeros
-mine_commit.sh [target_zeros] [threads]
+mine_commit.sh [target_zeros] [threads or device]
 mine_commit.sh 7 12         # 7 leading zeros, 12 threads
 
 # Infinite mode: run forever finding the lowest possible hash
 # Press Ctrl+C to stop and apply the best result found so far
-mine_commit.sh infinite [threads]
+mine_commit.sh infinite [threads or device]
 mine_commit.sh infinite 12
 
 # Incremental mode: auto-generate sequential hex prefix per commit
 # First commit -> 0000000, second -> 0000001, ..., 11th -> 000000a, etc.
-mine_commit.sh incremental [prefix_length] [threads]
+mine_commit.sh incremental [prefix_length] [threads or device]
 mine_commit.sh incremental 7 12   # 7-digit prefix, 12 threads
 ```
 
@@ -111,7 +111,7 @@ Use the hook only if you sign your commits (`git config commit.gpgsign true`). W
 ```sh
 # 1. Build the miner (pick your backend)
 make gitminer_metal   # macOS with Apple Silicon
-make gitminer_opencl  # macOS/Linux with OpenCL GPU
+make gitminer_opencl  # macOS with OpenCL GPU
 make gitminer_cpu     # any platform
 
 # 2. Install as post-commit hook in your repo
