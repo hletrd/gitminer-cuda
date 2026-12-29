@@ -31,7 +31,7 @@ Start it in an empty folder.
 ```sh
 git clone https://github.com/hletrd/gitminer-cuda.git
 cd gitminer-cuda
-rm gitminer         # a CUDA build for Linux that mine_commit.sh would pick first
+rm gitminer         # a CUDA build for Linux; without an NVIDIA GPU, mine_commit.sh could pick it and fail
 make gitminer_cpu
 git init demo && cd demo
 git commit --allow-empty -m "my commit"

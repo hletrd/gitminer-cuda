@@ -63,25 +63,37 @@ NONCE_LEN=${#NONCE_PLACEHOLDER}
 
 # ── Auto-detect best available miner ──
 
+# A miner built for another platform is executable but cannot start (exit 126),
+# and one with missing libraries exits 127. Without base.txt a working miner
+# stops at once with another status, so probe it in an empty directory.
+can_run() {
+	[ -x "$1" ] || return 1
+	local dir status=0
+	dir=$(mktemp -d)
+	(cd "$dir" && "$1" </dev/null >/dev/null 2>&1) 2>/dev/null || status=$?
+	rm -rf "$dir"
+	[ "$status" -ne 126 ] && [ "$status" -ne 127 ]
+}
+
 IS_CUDA=0
-if [ -x "$SCRIPT_DIR/gitminer" ]; then
+if can_run "$SCRIPT_DIR/gitminer"; then
 	MINER="$SCRIPT_DIR/gitminer"
 	IS_CUDA=1
 	echo "Using CUDA GPU miner"
-elif [ -x "$SCRIPT_DIR/gitminer_vulkan" ]; then
+elif can_run "$SCRIPT_DIR/gitminer_vulkan"; then
 	MINER="$SCRIPT_DIR/gitminer_vulkan"
 	echo "Using Vulkan GPU miner"
-elif [ -x "$SCRIPT_DIR/gitminer_metal" ]; then
+elif can_run "$SCRIPT_DIR/gitminer_metal"; then
 	MINER="$SCRIPT_DIR/gitminer_metal"
 	echo "Using Metal GPU miner"
-elif [ -x "$SCRIPT_DIR/gitminer_opencl" ]; then
+elif can_run "$SCRIPT_DIR/gitminer_opencl"; then
 	MINER="$SCRIPT_DIR/gitminer_opencl"
 	echo "Using OpenCL GPU miner"
-elif [ -x "$SCRIPT_DIR/gitminer_cpu" ]; then
+elif can_run "$SCRIPT_DIR/gitminer_cpu"; then
 	MINER="$SCRIPT_DIR/gitminer_cpu"
 	echo "Using CPU miner"
 else
-	echo "Error: no miner found. Run 'make gitminer_metal', 'make gitminer_opencl', or 'make gitminer_cpu' first." >&2
+	echo "Error: no miner that runs on this machine. Run 'make gitminer_metal', 'make gitminer_opencl', or 'make gitminer_cpu' first." >&2
 	exit 1
 fi
 
@@ -101,6 +113,9 @@ if [ "$MODE" = "incremental" ]; then
 	echo "Incremental mode: commit #$COMMIT_INDEX -> prefix $TARGET_PREFIX"
 fi
 
+# Remove the work files on every exit, also when mining fails
+trap 'rm -f base.txt result.txt commit_content.tmp log.txt' EXIT
+
 # Check if commit is GPG-signed
 IS_SIGNED=0
 if git cat-file commit HEAD | grep -q '^gpgsig '; then
@@ -113,83 +128,24 @@ if [ "$IS_SIGNED" = "1" ]; then
 	# Inject Comment: nonce=aaaaaaaaaa into the gpgsig armor block.
 	# This line is NOT part of the cryptographic signature (GPG ignores
 	# armor headers during verification), but IS part of the git object hash.
-	python3 -c "
-import sys
-
-content = open('.git/' + open('.git/HEAD').read().strip().split(': ')[1], 'rb').read() if False else None
-# Read the raw commit content via git
-import subprocess
-raw = subprocess.check_output(['git', 'cat-file', 'commit', 'HEAD'])
-
-lines = raw.split(b'\n')
-result = []
-nonce_line = b' Comment: nonce=${NONCE_PLACEHOLDER}'
-found_gpgsig = False
-comment_replaced = False
-
-for line in lines:
-    # Look for existing Comment: nonce= line and replace it
-    if found_gpgsig and line.startswith(b' Comment: nonce='):
-        result.append(nonce_line)
-        comment_replaced = True
-        continue
-    result.append(line)
-    if line.startswith(b'gpgsig -----BEGIN'):
-        found_gpgsig = True
-        if not comment_replaced:
-            # Insert Comment line right after BEGIN line
-            result.append(nonce_line)
-            comment_replaced = True
-
-if not comment_replaced:
-    print('Error: could not find gpgsig block', file=sys.stderr)
-    sys.exit(1)
-
-modified = b'\n'.join(result)
-# Build full git object
-header = b'commit ' + str(len(modified)).encode() + b'\x00'
-full_object = header + modified
-open('base.txt', 'wb').write(full_object)
-
-# Find nonce position
-nonce_marker = b'nonce=${NONCE_PLACEHOLDER}'
-pos = full_object.find(nonce_marker)
-if pos == -1:
-    print('Error: nonce not found in object', file=sys.stderr)
-    sys.exit(1)
-# The actual nonce starts after 'nonce='
-nonce_pos = pos + len(b'nonce=')
-print(nonce_pos)
-"
-	NONCE_POS=$?
-	# Re-run to capture output (previous was exit code check)
+	# The miners only vary the 64-byte SHA-1 block in which the nonce starts, so
+	# the nonce is padded with dots until it fits in one block.
 	NONCE_POS=$(python3 -c "
 import subprocess
 raw = subprocess.check_output(['git', 'cat-file', 'commit', 'HEAD'])
-lines = raw.split(b'\n')
-result = []
-nonce_line = b' Comment: nonce=${NONCE_PLACEHOLDER}'
-found_gpgsig = False
-comment_replaced = False
-for line in lines:
-    if found_gpgsig and line.startswith(b' Comment: nonce='):
-        result.append(nonce_line)
-        comment_replaced = True
-        continue
-    result.append(line)
-    if line.startswith(b'gpgsig -----BEGIN'):
-        found_gpgsig = True
-        if not comment_replaced:
-            result.append(nonce_line)
-            comment_replaced = True
-modified = b'\n'.join(result)
-header = b'commit ' + str(len(modified)).encode() + b'\x00'
-full_object = header + modified
+placeholder = b'${NONCE_PLACEHOLDER}'
+begin = b'gpgsig -----BEGIN'
+lines = [l for l in raw.split(b'\n') if not l.startswith(b' Comment: nonce=')]
+sig = next(i for i, l in enumerate(lines) if l.startswith(begin))
+for pad in range(64):
+    prefix = b' Comment: nonce=' + b'.' * pad
+    modified = b'\n'.join(lines[:sig + 1] + [prefix + placeholder] + lines[sig + 1:])
+    full_object = b'commit ' + str(len(modified)).encode() + b'\x00' + modified
+    pos = full_object.index(prefix + placeholder) + len(prefix)
+    if pos // 64 == (pos + len(placeholder) - 1) // 64:
+        break
 open('base.txt', 'wb').write(full_object)
-nonce_marker = b'nonce=${NONCE_PLACEHOLDER}'
-pos = full_object.find(nonce_marker)
-nonce_pos = pos + len(b'nonce=')
-print(nonce_pos)
+print(pos)
 ")
 
 else
@@ -197,26 +153,34 @@ else
 
 	ORIG_MSG=$(git log -1 --format='%B')
 
-	if echo "$ORIG_MSG" | grep -q '^nonce:'; then
-		NEW_MSG=$(echo "$ORIG_MSG" | sed "s/^nonce:.*$/nonce:${NONCE_PLACEHOLDER}/")
-	else
-		NEW_MSG=$(printf '%s\nnonce:%s\n' "$(echo "$ORIG_MSG" | sed -e 's/[[:space:]]*$//')" "$NONCE_PLACEHOLDER")
-	fi
-
 	AUTHOR_DATE=$(git log -1 --format='%aI')
 	COMMITTER_DATE=$(git log -1 --format='%cI')
-	GIT_AUTHOR_DATE="$AUTHOR_DATE" GIT_COMMITTER_DATE="$COMMITTER_DATE" \
-		git commit --amend -m "$NEW_MSG" --allow-empty >/dev/null 2>&1
 
-	COMMIT_CONTENT=$(git cat-file commit HEAD)
-	CONTENT_LEN=$(printf '%s' "$COMMIT_CONTENT" | wc -c | tr -d ' ')
-	printf "commit %d\0%s" "$CONTENT_LEN" "$COMMIT_CONTENT" > base.txt
+	# As above: pad with dots until the nonce fits in one 64-byte block. The
+	# padding can add a digit to the length in the header, hence the loop.
+	PAD=""
+	for _ in 1 2 3; do
+		if echo "$ORIG_MSG" | grep -q '^nonce:'; then
+			NEW_MSG=$(echo "$ORIG_MSG" | sed "s/^nonce:.*$/nonce:${PAD}${NONCE_PLACEHOLDER}/")
+		else
+			NEW_MSG=$(printf '%s\nnonce:%s\n' "$(echo "$ORIG_MSG" | sed -e 's/[[:space:]]*$//')" "${PAD}${NONCE_PLACEHOLDER}")
+		fi
 
-	NONCE_POS=$(python3 -c "
+		GIT_AUTHOR_DATE="$AUTHOR_DATE" GIT_COMMITTER_DATE="$COMMITTER_DATE" \
+			git commit --amend --no-gpg-sign -m "$NEW_MSG" --allow-empty >/dev/null 2>&1
+
+		COMMIT_CONTENT=$(git cat-file commit HEAD)
+		CONTENT_LEN=$(printf '%s' "$COMMIT_CONTENT" | wc -c | tr -d ' ')
+		printf "commit %d\0%s" "$CONTENT_LEN" "$COMMIT_CONTENT" > base.txt
+
+		NONCE_POS=$(python3 -c "
 data = open('base.txt', 'rb').read()
-pos = data.find(b'${NONCE_PLACEHOLDER}')
-print(pos if pos != -1 else -1)
+print(data.find(b'${NONCE_PLACEHOLDER}'))
 ")
+		[ "$NONCE_POS" = "-1" ] && break
+		[ $((NONCE_POS / 64)) -eq $(((NONCE_POS + NONCE_LEN - 1) / 64)) ] && break
+		PAD="$PAD$(printf '%*s' $((64 - NONCE_POS % 64)) '' | tr ' ' '.')"
+	done
 fi
 
 if [ "$NONCE_POS" = "-1" ] || [ -z "$NONCE_POS" ]; then
@@ -280,7 +244,6 @@ fi
 if [ ! -f result.txt ]; then
 	if [ "$MODE" = "infinite" ]; then
 		echo "No result found (miner was stopped before finding any hash)." >&2
-		rm -f base.txt
 		exit 1
 	fi
 	echo "Error: miner did not produce result.txt" >&2
@@ -350,7 +313,9 @@ if [ "$APPLY_RESULT" = "1" ]; then
 	fi
 fi
 
-# Cleanup
-rm -f base.txt result.txt commit_content.tmp log.txt
+if [ "$APPLY_RESULT" != "1" ]; then
+	echo "Error: commit was not mined, HEAD is unchanged." >&2
+	exit 1
+fi
 
 echo "Done! Final commit: $(git rev-parse HEAD)"

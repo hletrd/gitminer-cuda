@@ -17,7 +17,7 @@ You need git, Python 3 and a C++ compiler (`xcode-select --install` on macOS, `s
 ```sh
 git clone https://github.com/hletrd/gitminer-cuda.git
 cd gitminer-cuda
-rm gitminer         # a CUDA build for Linux that mine_commit.sh would pick first
+rm gitminer         # a CUDA build for Linux; without an NVIDIA GPU, mine_commit.sh could pick it and fail
 make gitminer_cpu
 ```
 
@@ -44,7 +44,7 @@ For a GPU, build one of the [other backends](#backends) in the same folder; `min
 | **Vulkan** | Cross-platform GPU | `make gitminer_vulkan` |
 | **CPU** | Any platform | `make gitminer_cpu` |
 
-Known fault: the Metal miner never finishes on some commits, because it keeps trying the same nonces when the nonce crosses a 64-byte block. If it runs for more than a few seconds at 7 zeros, stop it with Ctrl+C, delete `gitminer_metal` and use the CPU miner.
+The miners change only the 64-byte SHA-1 block in which the nonce starts. If the nonce crosses into the next block, the Metal miner never finishes. `mine_commit.sh` pads the nonce with dots so that this cannot happen; if you [run a miner yourself](#direct-miner-usage), choose a position that stays inside one block.
 
 ## Build
 
@@ -98,6 +98,8 @@ mine_commit.sh incremental 7 12   # 7-digit prefix, 12 threads
 The script auto-detects the best available backend in priority order:
 
 CUDA > Vulkan > Metal > OpenCL > CPU
+
+A miner that cannot run on this machine, such as a Linux CUDA build on a Mac, is skipped. If mining fails, the script exits with a non-zero status and leaves the commit unchanged.
 
 ### How the Hook Works
 
